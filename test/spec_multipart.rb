@@ -1797,6 +1797,51 @@ content-type: image/png\r
     params["injected-id value"].must_equal "payload"
   end
 
+  def parse_part_head(head, content_type = "multipart/form-data")
+    data = "--AaB03x\r\n#{head}\r\n\r\npayload\r\n--AaB03x--\r\n"
+    env = Rack::MockRequest.env_for("/", {
+      "CONTENT_TYPE" => "#{content_type}; boundary=AaB03x",
+      "CONTENT_LENGTH" => data.bytesize.to_s,
+      :input => StringIO.new(data)
+    })
+    Rack::Multipart.parse_multipart(env)
+  end
+
+  it "parses a part header folded right after the colon like the header on one line" do
+    ["\r\n ", " \r\n ", "\r\n\t", "\t\r\n \r\n\t"].each do |fold|
+      parse_part_head("Content-Disposition:#{fold}form-data; name=\"a\"").must_equal("a" => "payload")
+
+      params = parse_part_head("Content-Disposition: form-data; name=\"a\"; filename=\"x.txt\"\r\nContent-Type:#{fold}text/plain")
+      params["a"][:type].must_equal "text/plain"
+
+      parse_part_head("Content-Disposition: form-data\r\nContent-Type:#{fold}text/plain").must_equal("text/plain" => ["payload"])
+
+      parse_part_head("Content-ID:#{fold}a", "multipart/related").must_equal("a" => "payload")
+    end
+  end
+
+  it "applies the Content-Disposition size limit to the unfolded value" do
+    name = "a" * 1500
+    head = "Content-Disposition: form-data;#{"\r\n " * 10}name=\"#{name}\"\r\nContent-ID: cid"
+    parse_part_head(head).must_equal(name => "payload")
+
+    head = "Content-Disposition: form-data;#{"\r\n " * 20}name=\"#{name}\"\r\nContent-ID: cid"
+    parse_part_head(head).must_equal("cid" => "payload")
+  end
+
+  it "does not start a part header at a lone LF" do
+    parse_part_head("X-Foo: a\nContent-Disposition: form-data; name=\"b\"").must_equal("text/plain" => ["payload"])
+    parse_part_head("X-Foo: a\nContent-ID: b", "multipart/related").must_equal("text/plain" => ["payload"])
+
+    params = parse_part_head("Content-Disposition: form-data; name=\"a\"; filename=\"x.txt\"\r\nX-Foo: a\nContent-Type: text/html")
+    params["a"][:type].must_be_nil
+  end
+
+  it "keeps the folded part header in the head of a file part" do
+    params = parse_part_head("Content-Disposition: form-data;\r\n name=\"a\"; filename=\"x.txt\"")
+    params["a"][:head].must_equal "Content-Disposition: form-data;\r\n name=\"a\"; filename=\"x.txt\"\r\n"
+  end
+
   it "uses the default query parser when parsing directly from env" do
     env = Rack::MockRequest.env_for("/", multipart_fixture(:text))
     params = Rack::Multipart::Parser.parse_from_env(env)

@@ -34,6 +34,7 @@ module Rack
     EOL = "\r\n"
     FWS = /[ \t]+(?:\r\n[ \t]+)?/ # whitespace with optional folding
     HEADER_VALUE = "(?:[^\r\n]|\r\n[ \t])*" # anything but a non-folding CRLF
+    deprecate_constant :FWS, :HEADER_VALUE
     # Negative lookbehind for a character that RFC 9110 allows in a token, so
     # that "boundary" is only matched as a whole parameter name. Without it a
     # parameter whose name merely ends in "boundary", such as "xboundary",
@@ -41,9 +42,10 @@ module Rack
     NOT_AFTER_TOKEN_CHAR = %q{(?<![\w!#$%&'*+.^`|~-])}
     private_constant :NOT_AFTER_TOKEN_CHAR
     MULTIPART = /\Amultipart\/.*?#{NOT_AFTER_TOKEN_CHAR}boundary(\s*)="?([^";,]+)"?/ni
-    MULTIPART_CONTENT_TYPE = /^Content-Type:#{FWS}?(#{HEADER_VALUE})/ni
-    MULTIPART_CONTENT_DISPOSITION = /^Content-Disposition:#{FWS}?(#{HEADER_VALUE})/ni
-    MULTIPART_CONTENT_ID = /^Content-ID:#{FWS}?(#{HEADER_VALUE})/ni
+    # These match a header in a part head that has already been unfolded.
+    MULTIPART_CONTENT_TYPE = /(?:\A|#{EOL})Content-Type:[ \t]*([^\r\n]*)/ni
+    MULTIPART_CONTENT_DISPOSITION = /(?:\A|#{EOL})Content-Disposition:[ \t]*([^\r\n]*)/ni
+    MULTIPART_CONTENT_ID = /(?:\A|#{EOL})Content-ID:[ \t]*([^\r\n]*)/ni
 
     # Rack::Multipart::Parser handles parsing of multipart/form-data requests.
     #
@@ -479,14 +481,12 @@ module Rack
       def handle_mime_head
         if @sbuf.scan_until(@head_regex)
           head = @sbuf[1]
-          content_type = head[MULTIPART_CONTENT_TYPE, 1]
-          content_type.gsub!(OBS_UNFOLD, '\1') if content_type
+          # Implement OBS unfolding (RFC 5322 Section 2.2.3)
+          fields = head.gsub(OBS_UNFOLD, '\1')
+          content_type = fields[MULTIPART_CONTENT_TYPE, 1]
 
-          if (disposition = head[MULTIPART_CONTENT_DISPOSITION, 1]) &&
+          if (disposition = fields[MULTIPART_CONTENT_DISPOSITION, 1]) &&
               disposition.bytesize <= CONTENT_DISPOSITION_MAX_BYTES
-
-            # Implement OBS unfolding (RFC 5322 Section 2.2.3)
-            disposition.gsub!(OBS_UNFOLD, '\1')
 
             # ignore actual content-disposition value (should always be form-data)
             if i = disposition.index(';')
@@ -570,8 +570,7 @@ module Rack
               end
             end
           else
-            name = head[MULTIPART_CONTENT_ID, 1]
-            name.gsub!(OBS_UNFOLD, '\1') if name
+            name = fields[MULTIPART_CONTENT_ID, 1]
           end
 
           if filename
